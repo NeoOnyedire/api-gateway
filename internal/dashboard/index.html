@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API Gateway · Live Dashboard</title>
+<style>
+  :root{--bg:#0d0f1a;--card:#161a2b;--line:#262c45;--text:#e8eaf3;--dim:#8a90a8;--green:#81b64c;--blue:#6b8cae;--amber:#d4a574;--red:#e5646b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  .wrap{max-width:1000px;margin:0 auto;padding:24px 16px 48px}
+  header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+  h1{font-size:22px;margin:0}
+  h1 span{color:var(--green)}
+  .live{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:13px}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--red)}
+  .dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}
+  .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stat .label{color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+  .stat .value{font-size:28px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+  .stat .sub{color:var(--dim);font-size:12px}
+  h2{font-size:14px;margin:0 0 12px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:.05em}
+  #chart{width:100%;height:90px;display:block}
+  .row{display:grid;grid-template-columns:2fr 1fr;gap:12px;margin-bottom:12px}
+  .btns{display:flex;flex-wrap:wrap;gap:8px}
+  button{background:#1f2540;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font:inherit;font-size:13px;cursor:pointer}
+  button:hover{border-color:var(--green)}
+  button.primary{background:var(--green);border-color:var(--green);color:#10150a;font-weight:600}
+  .hint{color:var(--dim);font-size:12px;margin:10px 0 0}
+  table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+  th{color:var(--dim);font-weight:600;text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+  td{padding:6px 8px;border-bottom:1px solid #1d2238;white-space:nowrap}
+  td.path{white-space:normal;word-break:break-all}
+  .tablewrap{max-height:380px;overflow:auto}
+  .s2{color:var(--green)}.s3{color:var(--blue)}.s4{color:var(--amber)}.s5{color:var(--red)}
+  .empty{color:var(--dim);text-align:center;padding:24px}
+  @media(max-width:760px){.grid{grid-template-columns:repeat(2,1fr)}.row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>API <span>Gateway</span> · live traffic</h1>
+    <div class="live"><span class="dot" id="dot"></span><span id="conn">connecting…</span> · up <span id="uptime">0s</span></div>
+  </header>
+
+  <div class="grid">
+    <div class="card stat"><div class="label">Total requests</div><div class="value" id="total">0</div></div>
+    <div class="card stat"><div class="label">Success rate</div><div class="value" id="rate">–</div><div class="sub">non-4xx/5xx</div></div>
+    <div class="card stat"><div class="label">Avg latency</div><div class="value" id="avg">–</div><div class="sub" id="max"></div></div>
+    <div class="card stat"><div class="label">Errors</div><div class="value" id="errs">0</div><div class="sub" id="errsub">4xx 0 · 5xx 0</div></div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px">
+    <h2>Requests per second · last 60s</h2>
+    <svg id="chart" viewBox="0 0 600 90" preserveAspectRatio="none"></svg>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <h2>Recent requests</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th>Latency</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="empty" id="empty">No traffic yet. Send a test request.</div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Send test traffic</h2>
+      <div class="btns">
+        <button class="primary" data-path="/api/users">GET /api/users</button>
+        <button data-path="/api/slow">Slow (~800ms)</button>
+        <button data-path="/api/missing">404</button>
+        <button data-path="/api/error">500</button>
+        <button id="burst">Burst ×20</button>
+      </div>
+      <p class="hint">Each button calls the gateway at <code>/api/*</code>, which proxies to the upstream service. Without a reachable upstream you will see 502s.</p>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmtUptime = s => s < 60 ? s+'s' : s < 3600 ? Math.floor(s/60)+'m '+(s%60)+'s' : Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m';
+const cls = s => s >= 500 ? 's5' : s >= 400 ? 's4' : s >= 300 ? 's3' : 's2';
+
+function drawChart(data){
+  const svg = $('chart'), W = 600, H = 90, max = Math.max(3, ...data), bw = W / data.length;
+  svg.textContent = '';
+  data.forEach((v, i) => {
+    const h = v / max * (H - 6);
+    const r = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    r.setAttribute('x', i * bw + 1); r.setAttribute('width', Math.max(1, bw - 2));
+    r.setAttribute('y', H - h); r.setAttribute('height', h);
+    r.setAttribute('rx', 1.5); r.setAttribute('fill', v ? '#81b64c' : '#262c45');
+    if (!v) { r.setAttribute('y', H - 2); r.setAttribute('height', 2); }
+    svg.appendChild(r);
+  });
+}
+
+function render(s){
+  $('total').textContent = s.total.toLocaleString();
+  const bad = s.status_4xx + s.status_5xx;
+  $('rate').textContent = s.total ? ((s.total - bad) / s.total * 100).toFixed(1) + '%' : '–';
+  $('avg').textContent = s.total ? s.avg_latency_ms.toFixed(0) + ' ms' : '–';
+  $('max').textContent = s.total ? 'max ' + s.max_latency_ms.toFixed(0) + ' ms' : '';
+  $('errs').textContent = bad.toLocaleString();
+  $('errsub').textContent = '4xx ' + s.status_4xx + ' · 5xx ' + s.status_5xx;
+  $('uptime').textContent = fmtUptime(s.uptime_seconds);
+  drawChart(s.per_second);
+
+  const body = $('rows');
+  body.textContent = '';
+  $('empty').style.display = s.recent.length ? 'none' : 'block';
+  s.recent.slice(0, 50).forEach(e => {
+    const tr = document.createElement('tr');
+    const cells = [
+      [new Date(e.time).toLocaleTimeString(), ''],
+      [e.method, ''],
+      [e.path, 'path'],
+      [e.status, cls(e.status)],
+      [e.latency_ms.toFixed(1) + ' ms', ''],
+    ];
+    cells.forEach(([text, c]) => { const td = document.createElement('td'); td.textContent = text; if (c) td.className = c; tr.appendChild(td); });
+    body.appendChild(tr);
+  });
+}
+
+async function poll(){
+  try {
+    const r = await fetch('stats', {cache: 'no-store'});
+    if (!r.ok) throw new Error(r.status);
+    render(await r.json());
+    $('dot').className = 'dot on'; $('conn').textContent = 'live';
+  } catch (e) {
+    $('dot').className = 'dot'; $('conn').textContent = 'disconnected';
+  }
+}
+
+const hit = p => fetch(p).catch(() => {});
+document.querySelectorAll('button[data-path]').forEach(b => b.addEventListener('click', () => hit(b.dataset.path).then(poll)));
+$('burst').addEventListener('click', () => {
+  const paths = ['/api/users','/api/users','/api/users','/api/orders','/api/missing','/api/error'];
+  Promise.all(Array.from({length: 20}, (_, i) => hit(paths[i % paths.length]))).then(poll);
+});
+
+poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>
